@@ -1,0 +1,138 @@
+import telebot
+from telebot import types
+
+# 1. إعدادات أساسية
+TOKEN = '8995583276:AAFMTGiXj09vx2vXlVYHVaZrzw-xaxrtNuw'
+ADMIN_ID = 6126488600
+bot = telebot.TeleBot(TOKEN)
+
+# 2. تعريف القواميس والمجموعات
+user_state = {}
+user_data = {}
+registered_usernames = set() # مجموعة لحفظ الأسماء المستخدمة لمنع التكرار
+
+# 3. دالة إرسال التنبيه لك
+def notify_admin(text):
+    try:
+        bot.send_message(ADMIN_ID, f"🔔 **تنبيه:**\n\n{text}")
+    except Exception as e:
+        print(f"Error notifying admin: {e}")
+
+# 4. وظائف القوائم
+def get_main_menu():
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("إنشاء حساب", callback_data='create_account'))
+    markup.add(
+        types.InlineKeyboardButton("شحن رصيد", callback_data='add_balance'),
+        types.InlineKeyboardButton("سحب رصيد", callback_data='withdraw_balance')
+    )
+    markup.add(types.InlineKeyboardButton("خدمة العملاء", callback_data='support'))
+    return markup
+
+# 5. الأوامر الأساسية
+@bot.message_handler(commands=['start'])
+def start(message):
+    bot.send_message(message.chat.id, "أهلاً بك!", reply_markup=types.ReplyKeyboardRemove())
+    bot.send_message(message.chat.id, "القائمة الرئيسية:", reply_markup=get_main_menu())
+
+# 6. معالجة الأزرار
+@bot.callback_query_handler(func=lambda call: True)
+def callback_query(call):
+    chat_id = call.message.chat.id
+    
+    if call.data == 'main_menu':
+        user_state[chat_id] = None
+        bot.edit_message_text("القائمة الرئيسية:", chat_id, call.message.message_id, reply_markup=get_main_menu())
+        
+    elif call.data == 'create_account':
+        user_state[chat_id] = 'waiting_name'
+        bot.edit_message_text("الرجاء إرسال اسم المستخدم (ينتهي بـ 966):", chat_id, call.message.message_id)
+
+    elif call.data == 'support':
+        user_state[chat_id] = 'waiting_support'
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("رجوع", callback_data='main_menu'))
+        bot.edit_message_text("اكتب رسالتك لخدمة العملاء:", chat_id, call.message.message_id, reply_markup=markup)
+
+    elif call.data == 'add_balance':
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        markup.add(
+            types.InlineKeyboardButton("سيرياتيل كاش", callback_data='pay_syriatel'),
+            types.InlineKeyboardButton("شام كاش", callback_data='pay_sham'),
+            types.InlineKeyboardButton("رجوع", callback_data='main_menu')
+        )
+        bot.edit_message_text("اختر وسيلة الدفع للشحن:", chat_id, call.message.message_id, reply_markup=markup)
+
+    elif call.data == 'withdraw_balance':
+        user_state[chat_id] = 'waiting_withdraw_amount'
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("رجوع", callback_data='main_menu'))
+        bot.edit_message_text("أدخل المبلغ الذي تود سحبه (الحد الأدنى 50,000):", chat_id, call.message.message_id, reply_markup=markup)
+        
+    elif call.data in ['pay_syriatel', 'pay_sham']:
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("رجوع", callback_data='main_menu'))
+        bot.edit_message_text("الكود هو: 12345678\nأرسل صورة التحويل:", chat_id, call.message.message_id, reply_markup=markup)
+        notify_admin(f"مستخدم طلب شحن رصيد: {call.from_user.username or call.from_user.id}")
+
+# 7. معالجة النصوص
+@bot.message_handler(func=lambda message: True)
+def handle_text(message):
+    chat_id = message.chat.id
+    state = user_state.get(chat_id)
+    
+    # -- خطوات السحب --
+    if state == 'waiting_withdraw_amount':
+        if message.text.isdigit():
+            amount = int(message.text)
+            if amount < 50000:
+                bot.reply_to(message, "❌ عذراً، الحد الأدنى للسحب هو 50,000. يرجى إدخال مبلغ أكبر.")
+            else:
+                user_data[chat_id] = {'withdraw_amount': amount}
+                user_state[chat_id] = 'waiting_withdraw_name'
+                bot.reply_to(message, "تم قبول المبلغ. الآن أرسل اسم الحساب:")
+        else:
+            bot.reply_to(message, "❌ يرجى إدخال أرقام فقط للمبلغ.")
+
+    elif state == 'waiting_withdraw_name':
+        user_data[chat_id]['withdraw_name'] = message.text
+        user_state[chat_id] = 'waiting_withdraw_phone'
+        bot.reply_to(message, "تمام، الآن أرسل رقم الحساب أو الهاتف المراد السحب عليه:")
+
+    elif state == 'waiting_withdraw_phone':
+        name = user_data[chat_id].get('withdraw_name')
+        amount = user_data[chat_id].get('withdraw_amount')
+        notify_admin(f"💰 طلب سحب جديد:\nالاسم: {name}\nالمبلغ: {amount}\nرقم الحساب/الهاتف: {message.text}\nمن: {chat_id}")
+        user_state[chat_id] = None
+        bot.reply_to(message, "✅ تم إرسال طلب السحب للإدارة وسيتم التواصل معك.")
+        bot.send_message(chat_id, "القائمة الرئيسية:", reply_markup=get_main_menu())
+
+    # -- خطوات إنشاء الحساب --
+    elif state == 'waiting_name':
+        if not message.text.endswith('966'):
+            bot.reply_to(message, "خطأ: يجب أن ينتهي الاسم بـ 966.")
+        elif message.text in registered_usernames:
+            bot.reply_to(message, "❌ عذراً، هذا الاسم مستخدم بالفعل. يرجى اختيار اسم آخر.")
+        else:
+            user_data[chat_id] = {'username': message.text}
+            user_state[chat_id] = 'waiting_password'
+            bot.reply_to(message, "اسم ممتاز! الآن أرسل كلمة السر:")
+            
+    elif state == 'waiting_password':
+        # حفظ الاسم في القائمة الممنوعة من التكرار
+        username = user_data[chat_id]['username']
+        registered_usernames.add(username)
+        
+        notify_admin(f"✅ حساب جديد:\nالاسم: {username}\nكلمة السر: {message.text}")
+        user_state[chat_id] = None
+        bot.reply_to(message, "تم إنشاء الحساب بنجاح!")
+        bot.send_message(chat_id, "القائمة الرئيسية:", reply_markup=get_main_menu())
+        
+    elif state == 'waiting_support':
+        notify_admin(f"💬 رسالة دعم من {chat_id}:\n{message.text}")
+        user_state[chat_id] = None
+        bot.reply_to(message, "تم إرسال رسالتك.")
+        bot.send_message(chat_id, "القائمة الرئيسية:", reply_markup=get_main_menu())
+
+print("البوت يعمل الآن...")
+bot.infinity_polling()
